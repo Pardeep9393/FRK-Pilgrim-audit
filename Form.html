@@ -69,17 +69,22 @@ function now(){
 const n = v => Number(v) || 0;
 const total = i => n(i.box) * n(i.caseSize) + n(i.loose);
 
-// MFG date (YYYY-MM-DD) + months => EXP date (YYYY-MM-DD). Month-end safe (31-Jan + 1m = 28/29-Feb)
-function calcExp(mfg, months){
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(mfg || '')), mo = parseInt(months, 10);
-  if (!m || !(mo > 0)) return '';
-  const idx = (+m[2] - 1) + mo, y = +m[1] + Math.floor(idx / 12), mm = idx % 12;
-  const day = Math.min(+m[3], new Date(y, mm + 1, 0).getDate()), p = x => String(x).padStart(2,'0');
-  return `${y}-${p(mm + 1)}-${p(day)}`;
+// MM-YYYY helpers (MFG + EXP dono isi format me)
+function parseMY(v){
+  const m = /^(0[1-9]|1[0-2])-(\d{4})$/.exec(String(v || ''));
+  return m ? { m:+m[1], y:+m[2] } : null;
 }
-function fmtD(iso){
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
-  return m ? `${m[3]}-${['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][+m[2]-1]}-${m[1]}` : '';
+function mask(el){   // typing me auto "MM-YYYY" banata hai
+  const d = el.value.replace(/\D/g,'').slice(0,6);
+  el.value = d.length > 2 ? d.slice(0,2) + '-' + d.slice(2) : d;
+  return el.value;
+}
+// MFG (MM-YYYY) + months => EXP (MM-YYYY)
+function calcExp(mfg, months){
+  const p = parseMY(mfg), mo = parseInt(months, 10);
+  if (!p || !(mo > 0)) return '';
+  const idx = p.y * 12 + (p.m - 1) + mo;
+  return String(idx % 12 + 1).padStart(2,'0') + '-' + Math.floor(idx / 12);
 }
 
 function render(focusId){
@@ -134,9 +139,9 @@ function itemHtml(i, idx){
       <div><label>Loose QTY</label><input type="number" inputmode="numeric" value="${i.loose}" oninput="upd(${idx},'loose',this.value)"></div>
     </div>
     <div class="fields f3">
-      <div><label>MFG Date</label><input type="date" value="${i.mfg||''}" oninput="upd(${idx},'mfg',this.value)"></div>
+      <div><label>MFG (MM-YYYY)</label><input type="text" inputmode="numeric" maxlength="7" placeholder="MM-YYYY" value="${esc(i.mfg||'')}" oninput="upd(${idx},'mfg',mask(this))"></div>
       <div><label>Exp Month</label><input type="number" inputmode="numeric" min="1" value="${i.expM||''}" oninput="upd(${idx},'expM',this.value)"></div>
-      <div><label>EXP Date</label><input type="text" id="ex${idx}" value="${fmtD(i.exp)}" placeholder="Auto" readonly tabindex="-1"></div>
+      <div><label>EXP (MM-YYYY)</label><input type="text" id="ex${idx}" inputmode="numeric" maxlength="7" placeholder="Auto / MM-YYYY" value="${esc(i.exp||'')}" oninput="upd(${idx},'exp',mask(this))"></div>
     </div>
     <div class="tot"><button class="sec more" onclick="scanMore()">➕ Scan more EAN</button><span>Total: <b id="tt${idx}">${total(i)}</b></span></div></div>`;
 }
@@ -162,20 +167,24 @@ function scanEan(code){
   err = '';
   let idx = S.items.findIndex(i => i.ean === code);
   if (idx > -1) S.items[idx].loose = n(S.items[idx].loose) + 1;
-  else { S.items.push({ ean:code, mrp:'', caseSize:'', box:'', loose:1, mfg:'', expM:'', exp:'', time:now() }); idx = S.items.length - 1; }
+  else { S.items.push({ ean:code, mrp:'', caseSize:'', box:'', loose:1, mfg:'', expM:'', exp:'', auto:false, time:now() }); idx = S.items.length - 1; }
   persist(); render('ean');
   const el = document.getElementById('it' + idx);
   if (el) { el.classList.add('flash'); el.scrollIntoView({block:'nearest'}); setTimeout(()=>el.classList.remove('flash'), 600); }
 }
 
 function upd(idx, f, v){
-  S.items[idx][f] = v;
-  if (f === 'mfg' || f === 'expM') {
-    S.items[idx].exp = calcExp(S.items[idx].mfg, S.items[idx].expM);
-    const ex = document.getElementById('ex' + idx); if (ex) ex.value = fmtD(S.items[idx].exp);
+  const it = S.items[idx];
+  it[f] = v;
+  if (f === 'exp') it.auto = false;                    // manual EXP
+  if (f === 'mfg' || f === 'expM') {                   // auto EXP
+    const c = calcExp(it.mfg, it.expM);
+    if (c) { it.exp = c; it.auto = true; }
+    else if (it.auto) { it.exp = ''; it.auto = false; }
+    const ex = document.getElementById('ex' + idx); if (ex) ex.value = it.exp;
   }
   persist();
-  const t = document.getElementById('tt' + idx); if (t) t.textContent = total(S.items[idx]);
+  const t = document.getElementById('tt' + idx); if (t) t.textContent = total(it);
 }
 function scanMore(){
   const el = document.getElementById('ean');
@@ -195,7 +204,8 @@ async function closeBin(){
   for (const i of S.items) {
     if (n(i.mrp) <= 0) { err = `EAN ${i.ean}: MRP bharo.`; return render(); }
     if (n(i.box) > 0 && n(i.caseSize) <= 0) { err = `EAN ${i.ean}: Box count hai to Case Size bharo.`; return render(); }
-    if ((i.mfg && !(n(i.expM) > 0)) || (!i.mfg && n(i.expM) > 0)) { err = `EAN ${i.ean}: MFG Date aur Exp Month dono bharo.`; return render(); }
+    if (i.mfg && !parseMY(i.mfg)) { err = `EAN ${i.ean}: MFG MM-YYYY format me bharo (jaise 03-2026).`; return render(); }
+    if (i.exp && !parseMY(i.exp)) { err = `EAN ${i.ean}: EXP MM-YYYY format me bharo (jaise 03-2028).`; return render(); }
     if (total(i) <= 0) { err = `EAN ${i.ean}: Qty 0 hai — hatao ya qty bharo.`; return render(); }
   }
   const qty = S.items.reduce((s,i)=>s+total(i),0);
