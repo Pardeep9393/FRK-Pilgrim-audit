@@ -39,7 +39,9 @@
   .done{text-align:center;padding:30px 16px}
   .done .big{font-size:42px}
   .sum{font-size:13px;color:var(--mu);margin-top:8px}
-  @media(max-width:460px){.fields{grid-template-columns:repeat(2,1fr)}}
+  .fields.f3{grid-template-columns:repeat(3,1fr)}
+  .fields input[readonly]{background:#f3f5f9;color:var(--mu)}
+  @media(max-width:460px){.fields{grid-template-columns:repeat(2,1fr)}.fields.f3{grid-template-columns:repeat(2,1fr)}}
 </style>
 </head>
 <body>
@@ -66,6 +68,19 @@ function now(){
 }
 const n = v => Number(v) || 0;
 const total = i => n(i.box) * n(i.caseSize) + n(i.loose);
+
+// MFG date (YYYY-MM-DD) + months => EXP date (YYYY-MM-DD). Month-end safe (31-Jan + 1m = 28/29-Feb)
+function calcExp(mfg, months){
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(mfg || '')), mo = parseInt(months, 10);
+  if (!m || !(mo > 0)) return '';
+  const idx = (+m[2] - 1) + mo, y = +m[1] + Math.floor(idx / 12), mm = idx % 12;
+  const day = Math.min(+m[3], new Date(y, mm + 1, 0).getDate()), p = x => String(x).padStart(2,'0');
+  return `${y}-${p(mm + 1)}-${p(day)}`;
+}
+function fmtD(iso){
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+  return m ? `${m[3]}-${['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][+m[2]-1]}-${m[1]}` : '';
+}
 
 function render(focusId){
   document.getElementById('who').textContent = S.auditor ? '👤 ' + S.auditor : '';
@@ -118,6 +133,11 @@ function itemHtml(i, idx){
       <div><label>Box Count</label><input type="number" inputmode="numeric" value="${i.box}" oninput="upd(${idx},'box',this.value)"></div>
       <div><label>Loose QTY</label><input type="number" inputmode="numeric" value="${i.loose}" oninput="upd(${idx},'loose',this.value)"></div>
     </div>
+    <div class="fields f3">
+      <div><label>MFG Date</label><input type="date" value="${i.mfg||''}" oninput="upd(${idx},'mfg',this.value)"></div>
+      <div><label>Exp Month</label><input type="number" inputmode="numeric" min="1" value="${i.expM||''}" oninput="upd(${idx},'expM',this.value)"></div>
+      <div><label>EXP Date</label><input type="text" id="ex${idx}" value="${fmtD(i.exp)}" placeholder="Auto" readonly tabindex="-1"></div>
+    </div>
     <div class="tot"><button class="sec more" onclick="scanMore()">➕ Scan more EAN</button><span>Total: <b id="tt${idx}">${total(i)}</b></span></div></div>`;
 }
 
@@ -142,14 +162,19 @@ function scanEan(code){
   err = '';
   let idx = S.items.findIndex(i => i.ean === code);
   if (idx > -1) S.items[idx].loose = n(S.items[idx].loose) + 1;
-  else { S.items.push({ ean:code, mrp:'', caseSize:'', box:'', loose:1, time:now() }); idx = S.items.length - 1; }
+  else { S.items.push({ ean:code, mrp:'', caseSize:'', box:'', loose:1, mfg:'', expM:'', exp:'', time:now() }); idx = S.items.length - 1; }
   persist(); render('ean');
   const el = document.getElementById('it' + idx);
   if (el) { el.classList.add('flash'); el.scrollIntoView({block:'nearest'}); setTimeout(()=>el.classList.remove('flash'), 600); }
 }
 
 function upd(idx, f, v){
-  S.items[idx][f] = v; persist();
+  S.items[idx][f] = v;
+  if (f === 'mfg' || f === 'expM') {
+    S.items[idx].exp = calcExp(S.items[idx].mfg, S.items[idx].expM);
+    const ex = document.getElementById('ex' + idx); if (ex) ex.value = fmtD(S.items[idx].exp);
+  }
+  persist();
   const t = document.getElementById('tt' + idx); if (t) t.textContent = total(S.items[idx]);
 }
 function scanMore(){
@@ -170,6 +195,7 @@ async function closeBin(){
   for (const i of S.items) {
     if (n(i.mrp) <= 0) { err = `EAN ${i.ean}: MRP bharo.`; return render(); }
     if (n(i.box) > 0 && n(i.caseSize) <= 0) { err = `EAN ${i.ean}: Box count hai to Case Size bharo.`; return render(); }
+    if ((i.mfg && !(n(i.expM) > 0)) || (!i.mfg && n(i.expM) > 0)) { err = `EAN ${i.ean}: MFG Date aur Exp Month dono bharo.`; return render(); }
     if (total(i) <= 0) { err = `EAN ${i.ean}: Qty 0 hai — hatao ya qty bharo.`; return render(); }
   }
   const qty = S.items.reduce((s,i)=>s+total(i),0);
