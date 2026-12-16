@@ -215,7 +215,7 @@
 
   <div class="panel">
     <div class="panel-head"><h2>Combined Team Scan Log</h2><button class="dl-btn" onclick="downloadCombinedLog()">⬇ CSV</button></div>
-    <div class="desc">All 12 team tabs merged into one raw scan log</div>
+    <div class="desc">All scans from the Audit Entries tab — Team = Auditor</div>
     <div class="table-controls">
       <input type="text" id="combinedSearchBox" placeholder="Search EAN / Shelf…" oninput="applyCombinedFilters()">
       <select id="combinedTeamFilter" onchange="applyCombinedFilters()">
@@ -316,25 +316,11 @@ const GVIZ_URL = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx
 const BIN_SHEET_GID = "975988618"; // "BIN RAW Final Summary" tab
 const BIN_GVIZ_URL = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:json&gid=${BIN_SHEET_GID}`;
 
-// The 12 individual team scan-log tabs. Each has columns:
-// A=date, B=Shelf, C=EAN, D=MRP, E=Case Size, F=Box Count, G=Loose QTY,
-// H=Box QTY, I=Total QTY, J=LEN, K=EAN match, L=Location Mis Match.
-// Names below are taken from the sheet's tab bar in gid order — if a tab
-// gets renamed or reordered in the sheet, update the "name" here to match.
-const TEAM_TABS = [
-  { gid: "624968207",  name: "Vikash&Deepanshu" },
-  { gid: "610601790",  name: "Sahil & Vikash_11174" },
-  { gid: "752963585",  name: "Vinay&Chanderdeep_4841" },
-  { gid: "880078416",  name: "Robin&Deepak_42" },
-  { gid: "622872161",  name: "Nitish&Ajay_259" },
-  { gid: "2090708294", name: "Akas Saroj&Shubham_308" },
-  { gid: "1453057269", name: "Sunil&Rizwan_13225" },
-  { gid: "636552338",  name: "Chandan&Krishna_165" },
-  { gid: "2056240107", name: "Sachin&Sajeed_8210" },
-  { gid: "1952463787", name: "Ranjeet&Ashutosh_164" },
-  { gid: "1876726479", name: "Santosh&pankaj_51" },
-  { gid: "1373142606", name: "Atul&Surender_11193" }
-];
+// Combined Team Scan Log ab single "Audit Entries" tab se aata hai (scanner Form ka output).
+// Columns: A=Date, B=Auditor, C=Shelf, D=EAN, E=MRP, F=Case Size, G=Box Count,
+// H=Loose QTY, I=Total QTY, J=Bin ID, K=MFG Date, L=Exp Month, M=EXP Date, N=EAN Match, O=Clean.
+// "Team" column = Auditor name. Tab ka gid sheet URL (#gid=...) se milta hai.
+const AUDIT_ENTRIES_GID = "1987591312";
 
 function colLetter(i){ let s=''; i++; while(i>0){ s=String.fromCharCode(65+((i-1)%26))+s; i=Math.floor((i-1)/26);} return s; }
 
@@ -578,12 +564,11 @@ async function loadData(){
   }
 }
 
-// Fetches one team tab and parses it into scan-log rows. Locates the header
-// row by scanning for a cell whose text is exactly "date" (col A), then
-// reads every following row that has a non-empty EAN (col C) as data —
-// robust to a blank spacer row or shifted header row.
-async function fetchTeamTab(tab){
-  const url = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:json&gid=${tab.gid}`;
+// Fetches the "Audit Entries" tab and parses it into scan-log rows (one row per EAN
+// scanned). headers=1 forces row 1 as the header so the first data row is never lost.
+// Team = Auditor (col B). Box QTY = Box Count x Case Size.
+async function fetchAuditEntries(){
+  const url = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:json&gid=${AUDIT_ENTRIES_GID}&headers=1`;
   const res = await fetch(url);
   if(!res.ok) throw new Error('HTTP ' + res.status);
   const text = await res.text();
@@ -593,8 +578,8 @@ async function fetchTeamTab(tab){
 
   const cellText = (cell) => {
     if(!cell) return '';
-    if(cell.v !== null && cell.v !== undefined && cell.v !== '') return String(cell.f ?? cell.v);
     if(cell.f !== null && cell.f !== undefined && cell.f !== '') return String(cell.f);
+    if(cell.v !== null && cell.v !== undefined && cell.v !== '') return String(cell.v);
     return '';
   };
   const cellNum = (cell) => {
@@ -604,48 +589,43 @@ async function fetchTeamTab(tab){
     return 0;
   };
 
-  let headerRowIdx = 0;
+  const out = [];
   for(let r = 0; r < tabRows.length; r++){
     const c = tabRows[r].c;
-    if(c && cellText(c[0]).trim().toLowerCase() === 'date'){ headerRowIdx = r; break; }
-  }
-
-  const out = [];
-  for(let r = headerRowIdx + 1; r < tabRows.length; r++){
-    const c = tabRows[r].c;
-    const ean = c ? cellText(c[2]) : '';
+    if(!c) continue;
+    if(cellText(c[0]).trim().toLowerCase() === 'date') continue; // stray header row
+    const ean = cellText(c[3]).trim();
     if(!ean) continue;
+    const caseSize = cellNum(c[5]), boxCount = cellNum(c[6]);
     out.push({
-      team: tab.name,
-      date: c[0] ? cellText(c[0]) : '',
-      shelf: c[1] ? cellText(c[1]) : '',
+      team: cellText(c[1]).trim() || 'Unknown',
+      date: cellText(c[0]),
+      shelf: cellText(c[2]),
       ean: ean,
-      mrp: cellNum(c[3]),
-      caseSize: cellNum(c[4]),
-      boxCount: cellNum(c[5]),
-      looseQty: cellNum(c[6]),
-      boxQty: cellNum(c[7]),
+      mrp: cellNum(c[4]),
+      caseSize: caseSize,
+      boxCount: boxCount,
+      looseQty: cellNum(c[7]),
+      boxQty: boxCount * caseSize,
       totalQty: cellNum(c[8]),
-      len: c[9] ? cellText(c[9]) : '',
-      eanMatch: c[10] ? cellText(c[10]) : '',
-      locationMismatch: c[11] ? cellText(c[11]) : ''
+      len: '',
+      eanMatch: cellText(c[13]),
+      locationMismatch: ''   // Audit Entries tab me ye column nahi hai
     });
   }
   return out;
 }
 
 async function loadCombinedTeamTabs(){
-  const results = await Promise.allSettled(TEAM_TABS.map(fetchTeamTab));
   combinedRows = [];
-  results.forEach((r, i) => {
-    if(r.status === 'fulfilled') combinedRows.push(...r.value);
-    else console.warn('[audit-dashboard] team tab fetch failed:', TEAM_TABS[i].name, r.reason);
-  });
+  try { combinedRows = await fetchAuditEntries(); }
+  catch(e){ console.warn('[audit-dashboard] Audit Entries fetch failed:', e); }
 
+  const teams = [...new Set(combinedRows.map(r => r.team))].sort((a,b) => a.localeCompare(b));
   const teamFilterEl = document.getElementById('combinedTeamFilter');
   const prevVal = teamFilterEl.value;
   teamFilterEl.innerHTML = '<option value="All">All teams</option>' +
-    TEAM_TABS.map(t => `<option value="${t.name}">${t.name}</option>`).join('');
+    teams.map(t => `<option value="${t.replace(/"/g,'&quot;')}">${t.replace(/</g,'&lt;')}</option>`).join('');
   teamFilterEl.value = [...teamFilterEl.options].some(o => o.value === prevVal) ? prevVal : 'All';
 
   applyCombinedFilters();
