@@ -40,7 +40,7 @@ details summary{cursor:pointer;color:var(--ac);font-weight:600}
 </head>
 <body>
 <div class="top"><h1>🔁 Bin Movement</h1>
-  <div class="ctl" style="margin:0"><button onclick="dl('full')">⬇ Full Dump CSV</button><button onclick="dl('act')">⬇ Adjustment File CSV</button><button onclick="load()">⟳ Refresh</button></div>
+  <div class="ctl" style="margin:0"><button onclick="load()">⟳ Refresh</button></div>
 </div>
 <div class="st" id="st">Loading…</div>
 
@@ -51,18 +51,23 @@ details summary{cursor:pointer;color:var(--ac);font-weight:600}
 
 <div class="kpis" id="kpis"></div>
 
+<div class="ctl"><input id="q" placeholder="Search EAN / Location…" oninput="render()"></div>
+
 <div class="pn">
-  <div class="ctl">
-    <input id="q" placeholder="Search Bin / EAN…" oninput="render()">
-    <select id="fb" onchange="render()"><option value="">All bins</option><option value="adj">Needs adjustment</option><option value="ok">All matched (No Movement)</option></select>
-    <select id="fs" onchange="render()"><option value="">All statuses</option><option>No Movement</option><option>Reduce Reserve</option><option>Location Mismatch</option><option>Live Short</option></select>
-    <span class="st" id="cnt" style="margin:0"></span>
-  </div>
-  <div class="sc"><table>
-    <thead><tr><th>Bin (Shelf)</th><th>Auditor</th><th class="n">Lines</th><th class="n">No Movement</th><th class="n">Reduce Reserve</th><th class="n">Mismatch</th><th>Bin Status</th></tr></thead>
-    <tbody id="tb"></tbody>
-  </table></div>
+  <div class="ctl" style="justify-content:space-between"><div><h3 style="margin:0">File 1 — Audit location par ADD, max-qty location se REDUCE</h3>
+  <div class="st" style="margin:4px 0 0">Physical qty audit me mili, system me kam/0 hai → jaha audit nahi hua wahi se max qty wali location se utni qty uthao aur audit location par live karo</div></div>
+  <button onclick="dl(1)">⬇ File 1 Download</button></div>
+  <div class="sc"><table><thead><tr><th>EAN</th><th class="n">Physical (Audit)</th><th class="n">System (Live)</th><th>From Location</th><th>To Location</th><th class="n">Qty</th></tr></thead><tbody id="t1"></tbody></table></div>
 </div>
+
+<div class="pn">
+  <div class="ctl" style="justify-content:space-between"><div><h3 style="margin:0">File 2 — Audit me 0 mila, system me qty hai → max-qty location me MOVE</h3>
+  <div class="st" style="margin:4px 0 0">Audit location par EAN nahi mila par system me available hai → qty max-qty location me move, audit location system me nil ho jayegi</div></div>
+  <button onclick="dl(2)">⬇ File 2 Download</button></div>
+  <div class="sc"><table><thead><tr><th>EAN</th><th class="n">Physical (Audit)</th><th class="n">System (Live)</th><th>From Location</th><th>To Location</th><th class="n">Qty</th></tr></thead><tbody id="t2"></tbody></table></div>
+</div>
+
+<div id="ex"></div>
 
 <script>
 // ===== CONFIG =====
@@ -94,122 +99,84 @@ async function gv(tab){
 }
 
 // ===== core logic =====
-let LINES = [], BINS = [], LCOLS = [], MAPTXT = '';
+let F1 = [], F2 = [], EX = [], LCOLS = [], MAPTXT = '', NBINS = 0;
 function build(lv, au){
   const m = {
     shelf: ix(lv.cols, [/^shelf$/i, /shelf|location|^loc|bin/i], CFG.map.shelf),
     ean:   ix(lv.cols, [/^ean$/i, /ean|barcode|sku/i], CFG.map.ean),
-    qty:   ix(lv.cols, [/avail/i], CFG.map.qty),
-    res:   ix(lv.cols, [/reserv/i], CFG.map.res)
+    qty:   ix(lv.cols, [/avail/i], CFG.map.qty)
   };
   if(m.shelf < 0 || m.ean < 0 || m.qty < 0) throw new Error('Live Inventory me Shelf / EAN / Available column detect nahi hua — Settings me select karo');
-  const nm = i => i < 0 ? '—' : `${colLetter(i)} ${lv.cols[i]}`;
-  MAPTXT = `Live cols → Shelf: ${nm(m.shelf)}, EAN: ${nm(m.ean)}, Qty: ${nm(m.qty)}, Reserve: ${nm(m.res)}`;
-  const a = {
-    sh: ix(au.cols, [/^shelf$/i, /shelf|location/i], ''), ean: ix(au.cols, [/^ean$/i], ''),
-    qty: ix(au.cols, [/^total/i], ''), who: ix(au.cols, [/auditor/i], ''), bin: ix(au.cols, [/bin id/i], '')
-  };
+  const nm = i => `${colLetter(i)} ${lv.cols[i]}`;
+  MAPTXT = `Live cols → Shelf: ${nm(m.shelf)}, EAN: ${nm(m.ean)}, Qty: ${nm(m.qty)}`;
+  const a = { sh: ix(au.cols, [/^shelf$/i, /shelf|location/i], ''), ean: ix(au.cols, [/^ean$/i], ''), qty: ix(au.cols, [/^total/i], '') };
   if(a.sh < 0 || a.ean < 0 || a.qty < 0) throw new Error('Audit Entries me Shelf / EAN / Total QTY column nahi mila');
 
-  // Live: Shelf+EAN -> qty / reserve ; EAN -> locations
-  const live = new Map(), byEan = new Map();
+  const live = new Map(), byEan = new Map();            // Shelf+EAN -> qty ; EAN -> locations
   lv.rows.forEach(r => {
     const sh = S(r[m.shelf]), ean = S(r[m.ean]); if(!sh || !ean) return;
     const k = sh + '|' + ean; let o = live.get(k);
-    if(!o){ o = {sh, ean, qty:0, res:0, rem:0}; live.set(k, o); (byEan.get(ean) || byEan.set(ean, []).get(ean)).push(o); }
-    o.qty += N(r[m.qty]); if(m.res > -1) o.res += N(r[m.res]); o.rem = o.qty;
+    if(!o){ o = {sh, ean, qty:0, rem:0}; live.set(k, o); (byEan.get(ean) || byEan.set(ean, []).get(ean)).push(o); }
+    o.qty += N(r[m.qty]); o.rem = o.qty;
   });
-  // Audit: Shelf+EAN -> total qty
-  const A = new Map();
+  const A = new Map(), shelves = new Set();             // Shelf+EAN -> physical qty ; audited shelves
   au.rows.forEach(r => {
     const sh = S(r[a.sh]), ean = S(r[a.ean]); if(!sh || !ean) return;
-    const k = sh + '|' + ean; let o = A.get(k);
-    if(!o){ o = {sh, ean, qty:0, who:new Set()}; A.set(k, o); }
-    o.qty += N(r[a.qty]); if(a.who > -1 && r[a.who]) o.who.add(String(r[a.who]).trim());
+    shelves.add(sh); const k = sh + '|' + ean;
+    A.set(k, (A.get(k) || 0) + N(r[a.qty]));
   });
+  NBINS = shelves.size;
+  // source / destination = locations of this EAN where audit was NOT done, with stock
+  const others = ean => (byEan.get(ean) || []).filter(o => !shelves.has(o.sh) && o.rem > 0);
+  F1 = []; F2 = []; EX = [];
 
-  LINES = [];
+  // FILE 1: physical found at audit location, system short -> take from max-qty location
   [...A.keys()].sort().forEach(k => {
-    const x = A.get(k), lv0 = live.get(k), l = lv0 ? lv0.qty : 0, res = lv0 ? lv0.res : 0, q = x.qty;
-    const L = {sh:x.sh, ean:x.ean, who:[...x.who].join(', '), aq:q, lq:l, res, resAfter:null, st:'No Movement', acts:[], note:''};
-    if(q < l){
-      L.st = 'Reduce Reserve'; const d = l - q;
-      L.acts.push({t:'RR', loc:x.sh, q:d});
-      if(m.res > -1){ L.resAfter = res - d; if(L.resAfter < 0) L.note = `Reserve kam hai (live reserve ${res}, reduce ${d})`; }
-    } else if(q > l){
-      L.st = l > 0 ? 'Live Short' : 'Location Mismatch';
-      let need = q - l;
-      // other live locations (not audited for this EAN), max qty first
-      const pool = (byEan.get(x.ean) || []).filter(o => !A.has(o.sh + '|' + x.ean) && o.rem > 0);
-      while(need > 0){
-        pool.sort((p, z) => z.rem - p.rem);
-        const o = pool[0]; if(!o || o.rem <= 0) break;
-        const t = Math.min(o.rem, need); o.rem -= t; need -= t;
-        L.acts.push({t:'RL', loc:o.sh, q:t});
-      }
-      L.acts.push({t:'ML', loc:x.sh, q:q - l});
-      if(need > 0) L.note = `Live me dusri location par ${need} qty stock nahi mila`;
+    const [sh, ean] = k.split('|'), phy = A.get(k), sys = live.has(k) ? live.get(k).qty : 0;
+    if(phy <= sys) return;
+    let need = phy - sys;
+    while(need > 0){
+      const pool = others(ean).sort((p, z) => z.rem - p.rem), o = pool[0]; if(!o) break;
+      const t = Math.min(o.rem, need); o.rem -= t; need -= t;
+      F1.push({bin:sh, ean, phy, sys, from:o.sh, to:sh, qty:t});
     }
-    LINES.push(L);
+    if(need > 0) EX.push({f:'File 1', bin:sh, ean, qty:need, why:'Dusri location par stock nahi mila'});
   });
 
-  const bm = new Map();
-  LINES.forEach(L => { let b = bm.get(L.sh); if(!b){ b = {sh:L.sh, lines:[], who:new Set()}; bm.set(L.sh, b); } b.lines.push(L); if(L.who) L.who.split(', ').forEach(w => b.who.add(w)); });
-  BINS = [...bm.values()].sort((p, z) => p.sh.localeCompare(z.sh));
+  // FILE 2: audit found 0 but system has qty -> move to max-qty location
+  [...live.values()].filter(o => shelves.has(o.sh) && o.qty > 0 && !A.has(o.sh + '|' + o.ean))
+    .sort((p, z) => (p.sh + p.ean).localeCompare(z.sh + z.ean)).forEach(o => {
+      const d = (byEan.get(o.ean) || []).filter(x => !shelves.has(x.sh) && x.qty > 0).sort((p, z) => z.qty - p.qty)[0];
+      if(!d) EX.push({f:'File 2', bin:o.sh, ean:o.ean, qty:o.qty, why:'Move karne ke liye dusri live location nahi mili'});
+      else F2.push({bin:o.sh, ean:o.ean, phy:0, sys:o.qty, from:o.sh, to:d.sh, qty:o.qty});
+    });
 }
-
-const actTxt = L => L.acts.map(a => a.t === 'RR' ? `Reduce Reserve −${a.q} @ ${esc(a.loc)}` : a.t === 'RL' ? `Reduce Live −${a.q} from ${esc(a.loc)}` : `Make Live +${a.q} @ ${esc(a.loc)}`).join('<br>') + (L.note ? `<br><span class="warn">⚠ ${esc(L.note)}</span>` : '');
 
 // ===== render =====
-function render(){
-  const q = $('q').value.trim().toUpperCase(), fs = $('fs').value, fb = $('fb').value;
-  const k = st => LINES.filter(L => L.st === st).length;
-  const mism = k('Location Mismatch') + k('Live Short');
-  const adjBins = BINS.filter(b => b.lines.some(L => L.st !== 'No Movement')).length;
-  const rrQty = LINES.reduce((s, L) => s + L.acts.filter(a => a.t === 'RR').reduce((z, a) => z + a.q, 0), 0);
-  const mvQty = LINES.reduce((s, L) => s + L.acts.filter(a => a.t === 'ML').reduce((z, a) => z + a.q, 0), 0);
-  const kp = [['Bins Audited', BINS.length, ''], ['Bins Need Adjustment', adjBins, adjBins ? 'er' : 'ok'], ['Shelf+EAN Lines', LINES.length, ''],
-    ['No Movement', k('No Movement'), 'ok'], ['Reduce Reserve', k('Reduce Reserve'), 'wa'], ['Location Mismatch', mism, 'er'],
-    ['Reserve Reduce Qty', fmt(rrQty), 'wa'], ['Qty To Make Live', fmt(mvQty), 'er']];
-  $('kpis').innerHTML = kp.map(x => `<div class="kpi ${x[2]}"><div class="l">${x[0]}</div><div class="v">${x[1]}</div></div>`).join('');
-
-  const open = new Set([...document.querySelectorAll('tr.d')].map(r => r.dataset.s));
-  let shown = 0, html = '';
-  BINS.forEach(b => {
-    const adj = b.lines.some(L => L.st !== 'No Movement');
-    if(fb === 'adj' && !adj) return; if(fb === 'ok' && adj) return;
-    const ls = b.lines.filter(L => (!fs || L.st === fs) && (!q || L.ean.includes(q) || L.sh.includes(q)));
-    if(!ls.length) return;
-    shown++;
-    const c = st => b.lines.filter(L => L.st === st).length;
-    html += `<tr class="b" onclick="tg(this)" data-s="${esc(b.sh)}"><td><b>${esc(b.sh)}</b></td><td>${esc([...b.who].join(', '))}</td><td class="n">${b.lines.length}</td>
-      <td class="n">${c('No Movement')}</td><td class="n">${c('Reduce Reserve')}</td><td class="n">${c('Location Mismatch') + c('Live Short')}</td>
-      <td><span class="chip ${adj ? 'er' : 'ok'}">${adj ? 'Adjust Needed' : 'No Movement'}</span></td></tr>
-      <tr class="d" data-s="${esc(b.sh)}" style="display:${open.has(b.sh) || q || fs ? 'table-row' : 'none'}"><td colspan="7"><table>
-      <thead><tr><th>EAN</th><th class="n">Audit Qty</th><th class="n">Live Qty</th><th class="n">Diff</th><th class="n">Live Reserve</th><th>Status</th><th>Action</th></tr></thead><tbody>` +
-      ls.map(L => `<tr><td>${esc(L.ean)}</td><td class="n">${fmt(L.aq)}</td><td class="n">${fmt(L.lq)}</td><td class="n">${fmt(L.aq - L.lq)}</td>
-        <td class="n">${L.resAfter === null ? fmt(L.res) : `${fmt(L.res)} → ${fmt(L.resAfter)}`}</td>
-        <td><span class="chip ${CLS[L.st]}">${L.st}</span></td><td class="act">${actTxt(L) || '—'}</td></tr>`).join('') + `</tbody></table></td></tr>`;
-  });
-  $('tb').innerHTML = html || '<tr><td colspan="7" style="color:var(--mu)">Koi bin nahi mila</td></tr>';
-  $('cnt').textContent = `${shown} of ${BINS.length} bins`;
+function rowsHtml(rows, q){
+  const f = rows.filter(r => !q || r.ean.includes(q) || r.from.includes(q) || r.to.includes(q));
+  return f.length ? f.map(r => `<tr><td>${esc(r.ean)}</td><td class="n">${fmt(r.phy)}</td><td class="n">${fmt(r.sys)}</td><td>${esc(r.from)}</td><td>${esc(r.to)}</td><td class="n"><b>${fmt(r.qty)}</b></td></tr>`).join('')
+    : '<tr><td colspan="6" style="color:var(--mu)">Koi row nahi</td></tr>';
 }
-function tg(tr){ const d = tr.nextElementSibling; d.style.display = d.style.display === 'none' ? 'table-row' : 'none'; }
+function render(){
+  const q = $('q').value.trim().toUpperCase(), sum = r => r.reduce((s, x) => s + x.qty, 0);
+  const kp = [['Bins Audited', NBINS, ''], ['File 1 — Lines / Qty', `${F1.length} / ${fmt(sum(F1))}`, 'er'], ['File 2 — Lines / Qty', `${F2.length} / ${fmt(sum(F2))}`, 'wa'], ['Exceptions', EX.length, EX.length ? 'er' : 'ok']];
+  $('kpis').innerHTML = kp.map(x => `<div class="kpi ${x[2]}"><div class="l">${x[0]}</div><div class="v">${x[1]}</div></div>`).join('');
+  $('t1').innerHTML = rowsHtml(F1, q); $('t2').innerHTML = rowsHtml(F2, q);
+  $('ex').innerHTML = EX.length ? `<div class="pn"><h3 style="margin:0 0 8px;color:var(--er)">⚠ Exceptions (upload file me nahi gaye)</h3><table><thead><tr><th>File</th><th>Bin</th><th>EAN</th><th class="n">Qty</th><th>Reason</th></tr></thead><tbody>`
+    + EX.map(e => `<tr><td>${e.f}</td><td>${esc(e.bin)}</td><td>${esc(e.ean)}</td><td class="n">${fmt(e.qty)}</td><td>${e.why}</td></tr>`).join('') + '</tbody></table></div>' : '';
+}
 
-// ===== downloads =====
+// ===== downloads (VMS upload format) =====
 function csv(name, head, rows){
   const cell = v => { v = String(v ?? ''); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
   const txt = v => /^\d{8,}$/.test(String(v)) ? `="${v}"` : v;   // EAN as text in Excel
   const b = new Blob(['\ufeff' + [head, ...rows.map(r => r.map(txt))].map(r => r.map(cell).join(',')).join('\n')], {type:'text/csv;charset=utf-8'});
   const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
-const AN = {RR:'Reduce Reserve', RL:'Reduce Live Qty', ML:'Make Live'};
-function dl(kind){
-  const d = new Date().toISOString().slice(0, 10);
-  if(kind === 'full') csv(`bin-movement-full-dump-${d}.csv`, ['Bin','EAN','Auditor','Audit Qty','Live Qty','Diff','Live Reserve','Reserve After','Status','Action','Note'],
-    LINES.map(L => [L.sh, L.ean, L.who, L.aq, L.lq, L.aq - L.lq, L.res, L.resAfter ?? '', L.st, L.acts.map(a => `${AN[a.t]} ${a.q} @ ${a.loc}`).join(' | '), L.note]));
-  else csv(`bin-movement-adjustments-${d}.csv`, ['Bin','EAN','Status','Action','Location','Qty'],
-    LINES.flatMap(L => L.acts.map(a => [L.sh, L.ean, L.st, AN[a.t], a.loc, a.q])));
+function dl(n){
+  const d = new Date().toISOString().slice(0, 10), rows = n === 1 ? F1 : F2;
+  csv(`bin-movement-file${n}-${n === 1 ? 'add-at-audit-location' : 'move-out-nil-location'}-${d}.csv`, ['EAN', 'From Location', 'To Location', 'Qty'], rows.map(r => [r.ean, r.from, r.to, r.qty]));
 }
 
 // ===== settings =====
@@ -217,11 +184,11 @@ function fillSet(){
   const opt = sel => '<option value="">Auto</option>' + LCOLS.map((c, i) => `<option value="${i}" ${String(sel) === String(i) ? 'selected' : ''}>${colLetter(i)} — ${esc(c)}</option>`).join('');
   const f = (id, lbl, sel) => `<div><label>${lbl}</label><select id="${id}">${opt(sel)}</select></div>`;
   $('set').innerHTML = `<div><label>Live Inventory tab</label><input id="c_lt" value="${esc(CFG.liveTab)}"></div><div><label>Audit tab</label><input id="c_at" value="${esc(CFG.auditTab)}"></div>`
-    + f('c_sh', 'Live: Shelf column', CFG.map.shelf) + f('c_ean', 'Live: EAN column', CFG.map.ean) + f('c_q', 'Live: Qty to compare (Available)', CFG.map.qty) + f('c_r', 'Live: Reserve column', CFG.map.res);
+    + f('c_sh', 'Live: Shelf column', CFG.map.shelf) + f('c_ean', 'Live: EAN column', CFG.map.ean) + f('c_q', 'Live: Qty to compare (Available)', CFG.map.qty);
 }
 function saveCfg(){
   CFG = { liveTab: $('c_lt').value.trim() || 'Live Inventory', auditTab: $('c_at').value.trim() || 'Audit Entries',
-    map: { shelf:$('c_sh').value, ean:$('c_ean').value, qty:$('c_q').value, res:$('c_r').value } };
+    map: { shelf:$('c_sh').value, ean:$('c_ean').value, qty:$('c_q').value, res:'' } };
   try { localStorage.setItem('binMoveCfg', JSON.stringify(CFG)); } catch(e){}
   load();
 }
