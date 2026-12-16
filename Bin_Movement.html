@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bin Movement</title>
+<style>
+:root{--bg:#0b1220;--pn:#121a2b;--bd:#232f47;--tx:#e6ebf5;--mu:#8693ad;--ac:#38bdf8;--ok:#34d399;--wa:#fbbf24;--er:#f87171}
+*{box-sizing:border-box}
+body{margin:0 auto;background:var(--bg);color:var(--tx);font:14px system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:18px;max-width:1400px}
+h1{font-size:20px;margin:0}
+.top{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.st{color:var(--mu);font-size:12px;margin:6px 0 14px;font-family:ui-monospace,Consolas,monospace}
+button,select,input{font:inherit;color:var(--tx);background:#0d1626;border:1px solid var(--bd);border-radius:8px;padding:8px 12px}
+button{cursor:pointer;border-color:var(--ac);color:var(--ac);font-weight:600}
+button:hover{background:#12304a}
+.pn{background:var(--pn);border:1px solid var(--bd);border-radius:12px;padding:14px;margin-bottom:14px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px}
+.kpi{background:var(--pn);border:1px solid var(--bd);border-radius:10px;padding:12px}
+.kpi .l{font-size:11px;color:var(--mu);text-transform:uppercase;letter-spacing:.05em}
+.kpi .v{font-size:24px;font-weight:700;margin-top:4px}
+.kpi.ok .v{color:var(--ok)}.kpi.wa .v{color:var(--wa)}.kpi.er .v{color:var(--er)}
+.ctl{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+.ctl input{flex:1;min-width:200px}
+.sc{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{text-align:left;color:var(--mu);font-size:11px;text-transform:uppercase;letter-spacing:.04em;padding:8px;border-bottom:1px solid var(--bd);white-space:nowrap}
+td{padding:8px;border-bottom:1px solid var(--bd);vertical-align:top}
+.n{text-align:right;font-variant-numeric:tabular-nums}
+tr.b{cursor:pointer}tr.b:hover{background:#0f1a2e}
+tr.d>td{background:#0d1626;padding:10px 8px 14px}
+.chip{display:inline-block;padding:2px 9px;border-radius:99px;font-size:11px;font-weight:700;border:1px solid}
+.chip.ok{color:var(--ok);border-color:var(--ok)}.chip.wa{color:var(--wa);border-color:var(--wa)}.chip.er{color:var(--er);border-color:var(--er)}
+.act{font-size:12px;line-height:1.6}.warn{color:var(--er)}
+details summary{cursor:pointer;color:var(--ac);font-weight:600}
+.set{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px;margin-top:10px}
+.set label{display:block;font-size:11px;color:var(--mu);margin-bottom:3px;text-transform:uppercase}
+.set select,.set input{width:100%}
+</style>
+</head>
+<body>
+<div class="top"><h1>🔁 Bin Movement</h1>
+  <div class="ctl" style="margin:0"><button onclick="dl('full')">⬇ Full Dump CSV</button><button onclick="dl('act')">⬇ Adjustment File CSV</button><button onclick="load()">⟳ Refresh</button></div>
+</div>
+<div class="st" id="st">Loading…</div>
+
+<details class="pn"><summary>⚙ Settings (tab names / Live Inventory columns)</summary>
+  <div class="set" id="set"></div>
+  <div style="margin-top:10px"><button onclick="saveCfg()">Save &amp; Reload</button></div>
+</details>
+
+<div class="kpis" id="kpis"></div>
+
+<div class="pn">
+  <div class="ctl">
+    <input id="q" placeholder="Search Bin / EAN…" oninput="render()">
+    <select id="fb" onchange="render()"><option value="">All bins</option><option value="adj">Needs adjustment</option><option value="ok">All matched (No Movement)</option></select>
+    <select id="fs" onchange="render()"><option value="">All statuses</option><option>No Movement</option><option>Reduce Reserve</option><option>Location Mismatch</option><option>Live Short</option></select>
+    <span class="st" id="cnt" style="margin:0"></span>
+  </div>
+  <div class="sc"><table>
+    <thead><tr><th>Bin (Shelf)</th><th>Auditor</th><th class="n">Lines</th><th class="n">No Movement</th><th class="n">Reduce Reserve</th><th class="n">Mismatch</th><th>Bin Status</th></tr></thead>
+    <tbody id="tb"></tbody>
+  </table></div>
+</div>
+
+<script>
+// ===== CONFIG =====
+const SHEET_ID = "1O6vFEE_3uOh06x6K2kcYYh0H6lo5TfNbi1Cn8811NlA";
+let CFG = { liveTab:'Live Inventory', auditTab:'Audit Entries', map:{ shelf:'', ean:'', qty:'', res:'' } };
+try { Object.assign(CFG, JSON.parse(localStorage.getItem('binMoveCfg') || '{}')); } catch(e){}
+
+// ===== helpers =====
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const S = v => String(v ?? '').trim().toUpperCase().replace(/\.0$/, '');
+const N = v => Number(String(v ?? '').replace(/,/g, '')) || 0;
+const fmt = n => Number(n).toLocaleString('en-IN');
+function colLetter(i){ let s='';i++;while(i>0){s=String.fromCharCode(65+((i-1)%26))+s;i=Math.floor((i-1)/26);}return s; }
+function ix(cols, pats, ov){ if(ov !== '' && ov != null) return +ov; for(const p of pats){ const i = cols.findIndex(c => p.test(c)); if(i > -1) return i; } return -1; }
+const CLS = {'No Movement':'ok','Reduce Reserve':'wa','Location Mismatch':'er','Live Short':'er'};
+
+async function gv(tab){
+  const u = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:json&headers=1&sheet=${encodeURIComponent(tab)}`;
+  const r = await fetch(u);
+  if(!r.ok) throw new Error(`"${tab}" HTTP ${r.status}`);
+  const t = await r.text();
+  const d = JSON.parse(t.slice(t.indexOf('{'), t.lastIndexOf('}') + 1));
+  if(d.status === 'error') throw new Error(`"${tab}": ` + ((d.errors && d.errors[0] && d.errors[0].message) || 'tab nahi mila'));
+  return {
+    cols: d.table.cols.map(c => (c.label || '').trim()),
+    rows: (d.table.rows || []).map(r => (r.c || []).map(c => c ? (c.v !== null && c.v !== undefined ? c.v : (c.f ?? '')) : ''))
+  };
+}
+
+// ===== core logic =====
+let LINES = [], BINS = [], LCOLS = [], MAPTXT = '';
+function build(lv, au){
+  const m = {
+    shelf: ix(lv.cols, [/^shelf$/i, /shelf|location|^loc|bin/i], CFG.map.shelf),
+    ean:   ix(lv.cols, [/^ean$/i, /ean|barcode|sku/i], CFG.map.ean),
+    qty:   ix(lv.cols, [/avail/i], CFG.map.qty),
+    res:   ix(lv.cols, [/reserv/i], CFG.map.res)
+  };
+  if(m.shelf < 0 || m.ean < 0 || m.qty < 0) throw new Error('Live Inventory me Shelf / EAN / Available column detect nahi hua — Settings me select karo');
+  const nm = i => i < 0 ? '—' : `${colLetter(i)} ${lv.cols[i]}`;
+  MAPTXT = `Live cols → Shelf: ${nm(m.shelf)}, EAN: ${nm(m.ean)}, Qty: ${nm(m.qty)}, Reserve: ${nm(m.res)}`;
+  const a = {
+    sh: ix(au.cols, [/^shelf$/i, /shelf|location/i], ''), ean: ix(au.cols, [/^ean$/i], ''),
+    qty: ix(au.cols, [/^total/i], ''), who: ix(au.cols, [/auditor/i], ''), bin: ix(au.cols, [/bin id/i], '')
+  };
+  if(a.sh < 0 || a.ean < 0 || a.qty < 0) throw new Error('Audit Entries me Shelf / EAN / Total QTY column nahi mila');
+
+  // Live: Shelf+EAN -> qty / reserve ; EAN -> locations
+  const live = new Map(), byEan = new Map();
+  lv.rows.forEach(r => {
+    const sh = S(r[m.shelf]), ean = S(r[m.ean]); if(!sh || !ean) return;
+    const k = sh + '|' + ean; let o = live.get(k);
+    if(!o){ o = {sh, ean, qty:0, res:0, rem:0}; live.set(k, o); (byEan.get(ean) || byEan.set(ean, []).get(ean)).push(o); }
+    o.qty += N(r[m.qty]); if(m.res > -1) o.res += N(r[m.res]); o.rem = o.qty;
+  });
+  // Audit: Shelf+EAN -> total qty
+  const A = new Map();
+  au.rows.forEach(r => {
+    const sh = S(r[a.sh]), ean = S(r[a.ean]); if(!sh || !ean) return;
+    const k = sh + '|' + ean; let o = A.get(k);
+    if(!o){ o = {sh, ean, qty:0, who:new Set()}; A.set(k, o); }
+    o.qty += N(r[a.qty]); if(a.who > -1 && r[a.who]) o.who.add(String(r[a.who]).trim());
+  });
+
+  LINES = [];
+  [...A.keys()].sort().forEach(k => {
+    const x = A.get(k), lv0 = live.get(k), l = lv0 ? lv0.qty : 0, res = lv0 ? lv0.res : 0, q = x.qty;
+    const L = {sh:x.sh, ean:x.ean, who:[...x.who].join(', '), aq:q, lq:l, res, resAfter:null, st:'No Movement', acts:[], note:''};
+    if(q < l){
+      L.st = 'Reduce Reserve'; const d = l - q;
+      L.acts.push({t:'RR', loc:x.sh, q:d});
+      if(m.res > -1){ L.resAfter = res - d; if(L.resAfter < 0) L.note = `Reserve kam hai (live reserve ${res}, reduce ${d})`; }
+    } else if(q > l){
+      L.st = l > 0 ? 'Live Short' : 'Location Mismatch';
+      let need = q - l;
+      // other live locations (not audited for this EAN), max qty first
+      const pool = (byEan.get(x.ean) || []).filter(o => !A.has(o.sh + '|' + x.ean) && o.rem > 0);
+      while(need > 0){
+        pool.sort((p, z) => z.rem - p.rem);
+        const o = pool[0]; if(!o || o.rem <= 0) break;
+        const t = Math.min(o.rem, need); o.rem -= t; need -= t;
+        L.acts.push({t:'RL', loc:o.sh, q:t});
+      }
+      L.acts.push({t:'ML', loc:x.sh, q:q - l});
+      if(need > 0) L.note = `Live me dusri location par ${need} qty stock nahi mila`;
+    }
+    LINES.push(L);
+  });
+
+  const bm = new Map();
+  LINES.forEach(L => { let b = bm.get(L.sh); if(!b){ b = {sh:L.sh, lines:[], who:new Set()}; bm.set(L.sh, b); } b.lines.push(L); if(L.who) L.who.split(', ').forEach(w => b.who.add(w)); });
+  BINS = [...bm.values()].sort((p, z) => p.sh.localeCompare(z.sh));
+}
+
+const actTxt = L => L.acts.map(a => a.t === 'RR' ? `Reduce Reserve −${a.q} @ ${esc(a.loc)}` : a.t === 'RL' ? `Reduce Live −${a.q} from ${esc(a.loc)}` : `Make Live +${a.q} @ ${esc(a.loc)}`).join('<br>') + (L.note ? `<br><span class="warn">⚠ ${esc(L.note)}</span>` : '');
+
+// ===== render =====
+function render(){
+  const q = $('q').value.trim().toUpperCase(), fs = $('fs').value, fb = $('fb').value;
+  const k = st => LINES.filter(L => L.st === st).length;
+  const mism = k('Location Mismatch') + k('Live Short');
+  const adjBins = BINS.filter(b => b.lines.some(L => L.st !== 'No Movement')).length;
+  const rrQty = LINES.reduce((s, L) => s + L.acts.filter(a => a.t === 'RR').reduce((z, a) => z + a.q, 0), 0);
+  const mvQty = LINES.reduce((s, L) => s + L.acts.filter(a => a.t === 'ML').reduce((z, a) => z + a.q, 0), 0);
+  const kp = [['Bins Audited', BINS.length, ''], ['Bins Need Adjustment', adjBins, adjBins ? 'er' : 'ok'], ['Shelf+EAN Lines', LINES.length, ''],
+    ['No Movement', k('No Movement'), 'ok'], ['Reduce Reserve', k('Reduce Reserve'), 'wa'], ['Location Mismatch', mism, 'er'],
+    ['Reserve Reduce Qty', fmt(rrQty), 'wa'], ['Qty To Make Live', fmt(mvQty), 'er']];
+  $('kpis').innerHTML = kp.map(x => `<div class="kpi ${x[2]}"><div class="l">${x[0]}</div><div class="v">${x[1]}</div></div>`).join('');
+
+  const open = new Set([...document.querySelectorAll('tr.d')].map(r => r.dataset.s));
+  let shown = 0, html = '';
+  BINS.forEach(b => {
+    const adj = b.lines.some(L => L.st !== 'No Movement');
+    if(fb === 'adj' && !adj) return; if(fb === 'ok' && adj) return;
+    const ls = b.lines.filter(L => (!fs || L.st === fs) && (!q || L.ean.includes(q) || L.sh.includes(q)));
+    if(!ls.length) return;
+    shown++;
+    const c = st => b.lines.filter(L => L.st === st).length;
+    html += `<tr class="b" onclick="tg(this)" data-s="${esc(b.sh)}"><td><b>${esc(b.sh)}</b></td><td>${esc([...b.who].join(', '))}</td><td class="n">${b.lines.length}</td>
+      <td class="n">${c('No Movement')}</td><td class="n">${c('Reduce Reserve')}</td><td class="n">${c('Location Mismatch') + c('Live Short')}</td>
+      <td><span class="chip ${adj ? 'er' : 'ok'}">${adj ? 'Adjust Needed' : 'No Movement'}</span></td></tr>
+      <tr class="d" data-s="${esc(b.sh)}" style="display:${open.has(b.sh) || q || fs ? 'table-row' : 'none'}"><td colspan="7"><table>
+      <thead><tr><th>EAN</th><th class="n">Audit Qty</th><th class="n">Live Qty</th><th class="n">Diff</th><th class="n">Live Reserve</th><th>Status</th><th>Action</th></tr></thead><tbody>` +
+      ls.map(L => `<tr><td>${esc(L.ean)}</td><td class="n">${fmt(L.aq)}</td><td class="n">${fmt(L.lq)}</td><td class="n">${fmt(L.aq - L.lq)}</td>
+        <td class="n">${L.resAfter === null ? fmt(L.res) : `${fmt(L.res)} → ${fmt(L.resAfter)}`}</td>
+        <td><span class="chip ${CLS[L.st]}">${L.st}</span></td><td class="act">${actTxt(L) || '—'}</td></tr>`).join('') + `</tbody></table></td></tr>`;
+  });
+  $('tb').innerHTML = html || '<tr><td colspan="7" style="color:var(--mu)">Koi bin nahi mila</td></tr>';
+  $('cnt').textContent = `${shown} of ${BINS.length} bins`;
+}
+function tg(tr){ const d = tr.nextElementSibling; d.style.display = d.style.display === 'none' ? 'table-row' : 'none'; }
+
+// ===== downloads =====
+function csv(name, head, rows){
+  const cell = v => { v = String(v ?? ''); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+  const txt = v => /^\d{8,}$/.test(String(v)) ? `="${v}"` : v;   // EAN as text in Excel
+  const b = new Blob(['\ufeff' + [head, ...rows.map(r => r.map(txt))].map(r => r.map(cell).join(',')).join('\n')], {type:'text/csv;charset=utf-8'});
+  const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+const AN = {RR:'Reduce Reserve', RL:'Reduce Live Qty', ML:'Make Live'};
+function dl(kind){
+  const d = new Date().toISOString().slice(0, 10);
+  if(kind === 'full') csv(`bin-movement-full-dump-${d}.csv`, ['Bin','EAN','Auditor','Audit Qty','Live Qty','Diff','Live Reserve','Reserve After','Status','Action','Note'],
+    LINES.map(L => [L.sh, L.ean, L.who, L.aq, L.lq, L.aq - L.lq, L.res, L.resAfter ?? '', L.st, L.acts.map(a => `${AN[a.t]} ${a.q} @ ${a.loc}`).join(' | '), L.note]));
+  else csv(`bin-movement-adjustments-${d}.csv`, ['Bin','EAN','Status','Action','Location','Qty'],
+    LINES.flatMap(L => L.acts.map(a => [L.sh, L.ean, L.st, AN[a.t], a.loc, a.q])));
+}
+
+// ===== settings =====
+function fillSet(){
+  const opt = sel => '<option value="">Auto</option>' + LCOLS.map((c, i) => `<option value="${i}" ${String(sel) === String(i) ? 'selected' : ''}>${colLetter(i)} — ${esc(c)}</option>`).join('');
+  const f = (id, lbl, sel) => `<div><label>${lbl}</label><select id="${id}">${opt(sel)}</select></div>`;
+  $('set').innerHTML = `<div><label>Live Inventory tab</label><input id="c_lt" value="${esc(CFG.liveTab)}"></div><div><label>Audit tab</label><input id="c_at" value="${esc(CFG.auditTab)}"></div>`
+    + f('c_sh', 'Live: Shelf column', CFG.map.shelf) + f('c_ean', 'Live: EAN column', CFG.map.ean) + f('c_q', 'Live: Qty to compare (Available)', CFG.map.qty) + f('c_r', 'Live: Reserve column', CFG.map.res);
+}
+function saveCfg(){
+  CFG = { liveTab: $('c_lt').value.trim() || 'Live Inventory', auditTab: $('c_at').value.trim() || 'Audit Entries',
+    map: { shelf:$('c_sh').value, ean:$('c_ean').value, qty:$('c_q').value, res:$('c_r').value } };
+  try { localStorage.setItem('binMoveCfg', JSON.stringify(CFG)); } catch(e){}
+  load();
+}
+
+async function load(){
+  $('st').textContent = 'Loading…';
+  try {
+    const [lv, au] = await Promise.all([gv(CFG.liveTab), gv(CFG.auditTab)]);
+    LCOLS = lv.cols; fillSet(); build(lv, au); render();
+    $('st').textContent = `Updated ${new Date().toLocaleTimeString()} · Live rows ${lv.rows.length} · Audit rows ${au.rows.length} · ${MAPTXT}`;
+  } catch(e){ $('st').textContent = '⚠ ' + e.message; if(LCOLS.length) fillSet(); }
+}
+load();
+</script>
+</body>
+</html>
