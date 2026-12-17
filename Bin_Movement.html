@@ -51,16 +51,17 @@ details summary{cursor:pointer;color:var(--ac);font-weight:600}
 
 <div class="kpis" id="kpis"></div>
 
-<div class="ctl"><input id="q" placeholder="Search EAN / Location…" oninput="render()"></div>
+<div class="ctl"><select id="fsel" onchange="showFile()" style="min-width:230px;font-weight:600"><option value="1">File 1 — Add at audit location</option><option value="2">File 2 — Move out (nil location)</option></select>
+  <input id="q" placeholder="Search EAN / Location…" oninput="render()"></div>
 
-<div class="pn">
+<div class="pn" id="p1">
   <div class="ctl" style="justify-content:space-between"><div><h3 style="margin:0">File 1 — Audit location par ADD, max-qty location se REDUCE</h3>
   <div class="st" style="margin:4px 0 0">Physical qty audit me mili, system me kam/0 hai → jaha audit nahi hua wahi se max qty wali location se utni qty uthao aur audit location par live karo</div></div>
   <button onclick="dl(1)">⬇ File 1 Download</button></div>
   <div class="sc"><table><thead><tr><th>EAN</th><th class="n">Physical (Audit)</th><th class="n">System (Live)</th><th>From Location</th><th>To Location</th><th class="n">Qty</th></tr></thead><tbody id="t1"></tbody></table></div>
 </div>
 
-<div class="pn">
+<div class="pn" id="p2" style="display:none">
   <div class="ctl" style="justify-content:space-between"><div><h3 style="margin:0">File 2 — Audit me 0 mila, system me qty hai → max-qty location me MOVE</h3>
   <div class="st" style="margin:4px 0 0">Audit location par EAN nahi mila par system me available hai → qty max-qty location me move, audit location system me nil ho jayegi</div></div>
   <button onclick="dl(2)">⬇ File 2 Download</button></div>
@@ -151,6 +152,9 @@ function build(lv, au){
       else F2.push({bin:o.sh, ean:o.ean, phy:0, sys:o.qty, from:o.sh, to:d.sh, qty:o.qty});
     });
 }
+
+// ===== file selector =====
+function showFile(){ const v = $('fsel').value; $('p1').style.display = v === '1' ? '' : 'none'; $('p2').style.display = v === '2' ? '' : 'none'; }
 
 // ===== render =====
 function rowsHtml(rows, q){
