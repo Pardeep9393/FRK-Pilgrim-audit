@@ -55,7 +55,7 @@ const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbyoCEQ0J0_9pBdXoKgOZ
 
 const KEY = 'auditBinState_o6vf_v1';
 let S = load() || { auditor:'', stage:'login', shelf:'', items:[], binId:'', saved:null };
-let busy = false, err = '';
+let busy = false, err = '', editLoc = false;
 
 function load(){ try{ return JSON.parse(localStorage.getItem(KEY)); }catch(e){ return null; } }
 function persist(){ try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){} }
@@ -117,7 +117,12 @@ function render(focusId){
   // stage === 'bin'
   const qty = S.items.reduce((s,i)=>s+total(i),0);
   a.innerHTML = e + `
-  <div class="card"><div class="shelf"><div><label>Shelf</label><b>${esc(S.shelf)}</b></div>
+  <div class="card"><div class="shelf"><div style="flex:1"><label>Shelf</label>${
+    editLoc
+      ? `<input id="locEdit" value="${esc(S.shelf)}" autocomplete="off" style="font-size:18px;padding:8px">
+         <div class="row" style="margin-top:8px"><button class="ok more" onclick="saveLoc()">Save</button><button class="sec more" onclick="cancelLoc()">Cancel</button></div>`
+      : `<b>${esc(S.shelf)}</b> <button class="sec more" onclick="editLocation()" style="margin-left:6px">✏️ Edit</button>`
+  }</div>
     <div class="sum" style="text-align:right">${S.items.length} EAN<br>${qty} units</div></div></div>
   <div class="card"><label>Scan EAN (har scan = +1 loose)</label>
     <input id="ean" placeholder="EAN scan karo" autocomplete="off" inputmode="numeric">
@@ -126,7 +131,7 @@ function render(focusId){
     <button class="dg" onclick="startNew(true)">Start New Bin</button>
     <button class="ok" id="closeBtn" onclick="closeBin()" ${busy?'disabled':''}>${busy?'Saving…':'Close Bin'}</button>
   </div>`;
-  focus(focusId || 'ean');
+  focus(focusId || (editLoc ? 'locEdit' : 'ean'));
 }
 
 function itemHtml(i, idx){
@@ -153,8 +158,18 @@ document.addEventListener('keydown', ev => {
   const id = ev.target.id, v = ev.target.value.trim();
   if (id === 'nm') login();
   else if (id === 'loc' && v) { S.shelf = v.toUpperCase(); S.stage = 'bin'; S.binId = uid(); S.items = []; err=''; persist(); render('ean'); }
+  else if (id === 'locEdit' && v) saveLoc();
   else if (id === 'ean' && v) scanEan(v);
 });
+
+function editLocation(){ editLoc = true; render('locEdit'); }
+function cancelLoc(){ editLoc = false; render(); }
+function saveLoc(){
+  const el = document.getElementById('locEdit');
+  const v = el ? el.value.trim() : '';
+  if (!v) { err = 'Location khali nahi ho sakti.'; editLoc = true; return render('locEdit'); }
+  S.shelf = v.toUpperCase(); editLoc = false; err = ''; persist(); render();
+}
 
 function login(){
   const v = document.getElementById('nm').value.trim();
@@ -194,7 +209,7 @@ function delItem(idx){ if (!confirm('Ye EAN hatana hai?')) return; S.items.splic
 
 function startNew(confirmNeeded){
   if (confirmNeeded && S.items.length && !confirm('Current bin ka unsaved data delete ho jayega. Naya bin start karein?')) return;
-  S.shelf=''; S.items=[]; S.binId=''; S.saved=null; S.stage='loc'; err=''; persist(); render();
+  S.shelf=''; S.items=[]; S.binId=''; S.saved=null; S.stage='loc'; err=''; editLoc=false; persist(); render();
 }
 
 async function closeBin(){
