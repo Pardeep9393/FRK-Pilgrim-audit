@@ -124,7 +124,7 @@ function render(focusId){
       : `<b>${esc(S.shelf)}</b> <button class="sec more" onclick="editLocation()" style="margin-left:6px">✏️ Edit</button>`
   }</div>
     <div class="sum" style="text-align:right">${S.items.length} EAN<br>${qty} units</div></div></div>
-  <div class="card"><label>Scan EAN (har scan = +1 loose)</label>
+  <div class="card"><label>Scan EAN (13 digit)</label>
     <input id="ean" placeholder="EAN scan karo" autocomplete="off" inputmode="numeric">
     <div id="list">${S.items.map(itemHtml).join('')}</div></div>
   <div class="row">
@@ -180,9 +180,13 @@ function logout(){ S = { auditor:'', stage:'login', shelf:'', items:[], binId:''
 
 function scanEan(code){
   err = '';
+  if (!/^\d{13}$/.test(code)) {
+    err = `EAN "${code}" valid nahi hai (${code.length} char). EAN sirf 13 digit ka hona chahiye.`;
+    return render('ean');
+  }
   let idx = S.items.findIndex(i => i.ean === code);
-  if (idx > -1) S.items[idx].loose = n(S.items[idx].loose) + 1;
-  else { S.items.push({ ean:code, mrp:'', caseSize:'', box:'', loose:1, mfg:'', expM:'', exp:'', auto:false, time:now() }); idx = S.items.length - 1; }
+  if (idx > -1) { /* already scanned: qty auto nahi badhegi, sirf highlight */ }
+  else { S.items.push({ ean:code, mrp:'', caseSize:'', box:'', loose:0, mfg:'', expM:'', exp:'', auto:false, time:now() }); idx = S.items.length - 1; }
   persist(); render('ean');
   const el = document.getElementById('it' + idx);
   if (el) { el.classList.add('flash'); el.scrollIntoView({block:'nearest'}); setTimeout(()=>el.classList.remove('flash'), 600); }
