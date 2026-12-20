@@ -255,7 +255,7 @@
 
   <div class="panel">
     <div class="panel-head"><h2>BIN-wise Summary</h2><button class="dl-btn" onclick="downloadBinSummary()">⬇ CSV</button></div>
-    <div class="desc">SYS vs Physical vs Diff, by bin/location</div>
+    <div class="desc">SYS vs Physical vs Diff, by bin/location — <span id="binRowCount"></span></div>
     <div class="table-wrap">
       <table id="binSummaryTable">
         <thead>
@@ -513,11 +513,18 @@ async function loadData(){
     }
     if(binHeaderRow !== -1){
       const locCol = binHeaderCol, sysCol = binHeaderCol + 1, phyCol = binHeaderCol + 2, diffCol = binHeaderCol + 3;
+      // Sab rows end tak read hongi (blank row pe break nahi hota). Sirf poori khali
+      // row skip hoti hai. Agar location text gviz ne null kar diya (mixed type column)
+      // lekin qty hai, to row "(blank)" naam se phir bhi dikhegi.
       for(let r = binHeaderRow + 1; r < binRows.length; r++){
-        const c = binRows[r].c;
-        const loc = (c && c[locCol]) ? cellText(c[locCol]) : '';
-        if(!loc) break;
-        binSummary.push({ location: loc, sys: cellNum(c[sysCol]), phy: cellNum(c[phyCol]), diff: cellNum(c[diffCol]) });
+        const c = binRows[r] && binRows[r].c;
+        if(!c) continue;
+        let loc = c[locCol] ? cellText(c[locCol]).trim() : '';
+        const sysV = cellNum(c[sysCol]), phyV = cellNum(c[phyCol]), diffV = cellNum(c[diffCol]);
+        if(!loc && !sysV && !phyV && !diffV) continue;      // poori khali row
+        if(loc.toLowerCase() === 'location') continue;       // repeated header row
+        if(!loc) loc = '(blank)';
+        binSummary.push({ location: loc, sys: sysV, phy: phyV, diff: diffV });
       }
     }
     console.log('[audit-dashboard] BIN summary ->', { binHeaderRow, binHeaderCol, count: binSummary.length, binSummary });
@@ -525,10 +532,13 @@ async function loadData(){
     rawRows = [];
     for(let r = 2; r < rows.length; r++){
       const c = rows[r].c;
-      if(!c || !c[0] || c[0].v === null || c[0].v === '') continue;
-      const ean = String(c[0] && (c[0].v ?? c[0].f) || '');
+      if(!c) continue;
+      const eanRaw = c[0] ? (c[0].v ?? c[0].f) : null;
       const sys = cellNum(c[1]);
       const phy = cellNum(c[2]);
+      const noEan = (eanRaw === null || eanRaw === undefined || eanRaw === '');
+      if(noEan && !sys && !phy) continue;                    // poori khali row
+      const ean = noEan ? '(blank)' : String(eanRaw);
       const teamVals = [];
       for(let t = teamStartIdx; t < typeColIdx; t++){
         teamVals.push(cellNum(c[t]));
@@ -553,7 +563,7 @@ async function loadData(){
     applyFilters();
     await combinedPromise;
 
-    statusEl.textContent = `Loaded ${rawRows.length} EAN rows across ${teamNames.length} teams.`;
+    statusEl.textContent = `Loaded ${rawRows.length} EAN rows, ${binSummary.length} bin rows across ${teamNames.length} teams.`;
     document.getElementById('lastUpdated').textContent = new Date().toLocaleString('en-IN');
     resetCountdown();
   }catch(err){
@@ -753,6 +763,7 @@ function downloadEanDetail(){
 }
 
 function renderBinSummary(){
+  document.getElementById('binRowCount').textContent = binSummary.length + ' rows';
   const tbody = document.querySelector('#binSummaryTable tbody');
   tbody.innerHTML = binSummary.map(b => `
     <tr>
