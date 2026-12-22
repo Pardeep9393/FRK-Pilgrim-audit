@@ -148,6 +148,9 @@ function itemHtml(i, idx){
       <div><label>Exp Month</label><input type="number" inputmode="numeric" min="1" value="${i.expM||''}" oninput="upd(${idx},'expM',this.value)"></div>
       <div><label>EXP (MM-YYYY)</label><input type="text" id="ex${idx}" inputmode="numeric" maxlength="7" placeholder="Auto / MM-YYYY" value="${esc(i.exp||'')}" oninput="upd(${idx},'exp',mask(this))"></div>
     </div>
+    <div class="fields" style="grid-template-columns:1fr">
+      <div><label>Batch No * (compulsory)</label><input type="text" autocomplete="off" placeholder="Batch number likho" value="${esc(i.batch||'')}" oninput="upd(${idx},'batch',this.value.toUpperCase());this.value=this.value.toUpperCase()"></div>
+    </div>
     <div class="tot"><button class="sec more" onclick="scanMore()">➕ Scan more EAN</button><span>Total: <b id="tt${idx}">${total(i)}</b></span></div></div>`;
 }
 
@@ -184,9 +187,11 @@ function scanEan(code){
     err = `EAN "${code}" valid nahi hai (${code.length} char). EAN sirf 13 digit ka hona chahiye.`;
     return render('ean');
   }
-  let idx = S.items.findIndex(i => i.ean === code);
+  // Same EAN ki line jisme batch abhi khali hai use highlight karo; agar batch bhari hui hai
+  // to naya batch maan kar nayi line banegi (ek EAN ke multiple batch ho sakte hain).
+  let idx = S.items.findIndex(i => i.ean === code && !String(i.batch || '').trim());
   if (idx > -1) { /* already scanned: qty auto nahi badhegi, sirf highlight */ }
-  else { S.items.push({ ean:code, mrp:'', caseSize:'', box:'', loose:0, mfg:'', expM:'', exp:'', auto:false, time:now() }); idx = S.items.length - 1; }
+  else { S.items.push({ ean:code, batch:'', mrp:'', caseSize:'', box:'', loose:0, mfg:'', expM:'', exp:'', auto:false, time:now() }); idx = S.items.length - 1; }
   persist(); render('ean');
   const el = document.getElementById('it' + idx);
   if (el) { el.classList.add('flash'); el.scrollIntoView({block:'nearest'}); setTimeout(()=>el.classList.remove('flash'), 600); }
@@ -221,11 +226,18 @@ async function closeBin(){
   err = '';
   if (!S.items.length) { err = 'Koi EAN scan nahi hua.'; return render(); }
   for (const i of S.items) {
+    if (!String(i.batch || '').trim()) { err = `EAN ${i.ean}: Batch No bharna compulsory hai.`; return render(); }
     if (n(i.mrp) <= 0) { err = `EAN ${i.ean}: MRP bharo.`; return render(); }
     if (n(i.box) > 0 && n(i.caseSize) <= 0) { err = `EAN ${i.ean}: Box count hai to Case Size bharo.`; return render(); }
     if (i.mfg && !parseMY(i.mfg)) { err = `EAN ${i.ean}: MFG MM-YYYY format me bharo (jaise 03-2026).`; return render(); }
     if (i.exp && !parseMY(i.exp)) { err = `EAN ${i.ean}: EXP MM-YYYY format me bharo (jaise 03-2028).`; return render(); }
     if (total(i) <= 0) { err = `EAN ${i.ean}: Qty 0 hai — hatao ya qty bharo.`; return render(); }
+  }
+  const seen = new Set();
+  for (const i of S.items) {
+    const k = i.ean + '|' + String(i.batch).trim().toUpperCase();
+    if (seen.has(k)) { err = `EAN ${i.ean} + Batch ${i.batch}: duplicate line hai — ek hi rakho.`; return render(); }
+    seen.add(k);
   }
   const qty = S.items.reduce((s,i)=>s+total(i),0);
   if (!confirm(`Bin ${S.shelf} close karein?\n${S.items.length} EAN, ${qty} units`)) return;
